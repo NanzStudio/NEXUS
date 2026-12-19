@@ -1,6 +1,6 @@
 <div align="center">
 
-# NEXUS v1.0
+# NEXUS v1.2.4
 ### Cross-Platform AI Terminal Co-Pilot & System Automation Suite
 
 [![Version](https://img.shields.io/badge/Version-1.0.0-00FFFF?style=for-the-badge)](https://github.com/NanzStudio/NEXUS)
