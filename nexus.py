@@ -46,7 +46,7 @@ from modules.skills import (
     get_active_skills_prompt,
 )
 
-LOCAL_VERSION = "1.2.3"
+LOCAL_VERSION = "1.2.4"
 
 def _parse_ver(ver_str: str) -> tuple:
     parts = []
@@ -69,6 +69,23 @@ TRASH_DIR = os.path.join(BASE_DIR, "trash")
 
 for d in (DATA_DIR, BACKUP_DIR, SKILLS_DIR, DOWNLOAD_DIR, TRASH_DIR):
     os.makedirs(d, exist_ok=True)
+
+LANGUAGES = {
+    "id": {"name": "Bahasa Indonesia", "ai": "Balas selalu dalam Bahasa Indonesia."},
+    "en": {"name": "English", "ai": "Always respond in English."},
+    "ja": {"name": "日本語 (Japanese)", "ai": "常に日本語で回答してください。"},
+    "es": {"name": "Español (Spanish)", "ai": "Responde siempre en español."},
+    "zh": {"name": "中文 (Chinese)", "ai": "请始终使用中文回复。"},
+}
+
+def choose_language(pal: dict) -> str:
+    keys = list(LANGUAGES.keys())
+    print(f"\n{pal['accent']}Pilih Bahasa / Select Language:{RESET}")
+    for i, k in enumerate(keys, 1):
+        print(f"   {pal['accent']}[{i}]{WHITE} {LANGUAGES[k]['name']}{RESET}")
+    p = input(f"{pal['bold']}   Pilih [1-{len(keys)}] (default 1) > {WHITE}").strip()
+    sys.stdout.write(RESET)
+    return keys[int(p) - 1] if p.isdigit() and 1 <= int(p) <= len(keys) else "id"
 
 AVAILABLE_MODELS = [
     "gemini-3.5-flash-lite",
@@ -94,6 +111,7 @@ DEFAULT_SETTINGS = {
     "user_name": "",
     "api_key": "",
     "theme": "Cyan",
+    "language": "id",
     "shell_mode": "ask",        # "ask" | "auto" | "block"
     "detailed_log": True,       # True | False
     "ai_style": "Serius & Teliti",
@@ -163,6 +181,8 @@ def run_first_time_setup() -> dict:
     print(box_bottom(pal))
     print()
 
+    lang_code = choose_language(pal)
+    print()
     user_name = ""
     while not user_name:
         user_name = input(f"{pal['bold']}1. Nama panggilan > {WHITE}").strip()
@@ -193,6 +213,7 @@ def run_first_time_setup() -> dict:
         "user_name": user_name,
         "api_key": api_key,
         "theme": chosen_theme,
+        "language": lang_code,
         "shell_mode": shell_mode,
     })
     save_config(cfg)
@@ -275,7 +296,9 @@ def open_settings_menu(cfg: dict) -> dict:
         print(f"  {pal['accent']}[6]{WHITE} Model AI      : {cfg.get('ai_model', AVAILABLE_MODELS[0])}{RESET}")
         print(f"  {pal['accent']}[7]{WHITE} Auto-backup   : {'Aktif' if cfg.get('auto_backup', True) else 'Nonaktif'}{RESET}")
         print(f"  {pal['accent']}[8]{WHITE} Timeout shell : {cfg.get('shell_timeout', 120)} detik{RESET}")
+        cur_lang_name = LANGUAGES.get(cfg.get("language", "id"), LANGUAGES["id"])["name"]
         print(f"  {pal['accent']}[9]{WHITE} Skill AI ({len(list_skills(SKILLS_DIR))} terpasang){RESET}")
+        print(f"  {pal['accent']}[l]{WHITE} Bahasa / Lang : {cur_lang_name}{RESET}")
         print(f"  {GRAY}[k] API Key       : {masked_key}{RESET}")
         print(f"\n  {pal['accent']}[0]{WHITE} Kembali{RESET}\n")
 
@@ -329,6 +352,12 @@ def open_settings_menu(cfg: dict) -> dict:
             save_config(cfg)
         elif pilih == "9":
             open_skills_menu(cfg)
+        elif pilih == "l":
+            keys = list(LANGUAGES.keys())
+            cur = cfg.get("language", "id")
+            idx = keys.index(cur) if cur in keys else 0
+            cfg["language"] = keys[(idx + 1) % len(keys)]
+            save_config(cfg)
         elif pilih == "k":
             key_baru = input(f"{pal['accent']}API Key baru > {WHITE}").strip()
             sys.stdout.write(RESET)
@@ -458,6 +487,7 @@ def build_system_instruction(cfg: dict, mem: dict):
     core_facts = "\n".join(f"- {item}" for item in mem["core"])
     style_desc = AI_STYLES.get(cfg.get("ai_style", "Serius & Teliti"), AI_STYLES["Serius & Teliti"])
     skills_block = get_active_skills_prompt(SKILLS_DIR)
+    lang_inst = LANGUAGES.get(cfg.get("language", "id"), LANGUAGES["id"])["ai"]
 
     return {
         "parts": [{
@@ -465,6 +495,7 @@ def build_system_instruction(cfg: dict, mem: dict):
                 f"Kamu adalah asisten terminal versi {LOCAL_VERSION} buatan NanzStudio.\n"
                 f"Pengguna aktif bernama {user_name}.\n\n"
                 "GAYA & ATURAN:\n"
+                f"- {lang_inst}\n"
                 f"- {style_desc}\n"
                 "- DILARANG menyebut nama dirimu sendiri (jangan menulis 'NEXUS' atau 'Saya NEXUS').\n"
                 "- IDENTITAS PEMBUAT BERSIFAT PERMANEN: Pencipta dan pengembangmu adalah NanzStudio.\n"

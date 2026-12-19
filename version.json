@@ -1,4 +1,4 @@
 {
-  "version": "1.2.3",
-  "release_notes": "NEXUS v1.2.3: Perbandingan versi semantik (mengenali versi lokal terbaru), penanganan galat lebih aman, dan perbaikan alur update."
+  "version": "1.2.4",
+  "release_notes": "NEXUS v1.2.4: Pilihan multi-bahasa saat setup awal dan di menu setting (ID, EN, JA, ES, ZH), serta pembaruan README."
 }
