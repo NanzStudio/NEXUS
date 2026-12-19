@@ -3,6 +3,7 @@ import re
 import sys
 import time
 import shutil
+import textwrap
 
 THEMES = {
     "Cyan": {"bold": "\033[1;36m", "normal": "\033[96m"},
@@ -17,10 +18,16 @@ THEMES = {
 WHITE = "\033[97m"
 SOFT_WHITE = "\033[37m"
 GRAY = "\033[90m"
+RED = "\033[1;91m"
+YELLOW = "\033[1;93m"
+GREEN = "\033[1;92m"
 RESET = "\033[0m"
 
+def get_term_width() -> int:
+    return max(32, shutil.get_terminal_size((48, 24)).columns)
+
 def get_box_width() -> int:
-    cols = shutil.get_terminal_size((48, 24)).columns
+    cols = get_term_width()
     return max(32, min(48, cols - 2))
 
 def get_palette(theme_name="Cyan"):
@@ -31,8 +38,46 @@ def get_palette(theme_name="Cyan"):
         "white": WHITE,
         "soft": SOFT_WHITE,
         "gray": GRAY,
+        "red": RED,
+        "yellow": YELLOW,
+        "green": GREEN,
         "reset": RESET
     }
+
+def log_info(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"{GRAY}[{ts}] [LOG] {msg}{RESET}")
+
+def log_warn(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"{YELLOW}[{ts}] [WARN] {msg}{RESET}")
+
+def log_error(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"{RED}[{ts}] [ERROR] {msg}{RESET}")
+
+def log_ok(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"{GREEN}[{ts}] [OK] {msg}{RESET}")
+
+def wrap_text_for_term(text: str, indent: str = "") -> str:
+    cols = get_term_width()
+    width = max(28, cols - len(indent) - 1)
+    out_lines = []
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            out_lines.append("")
+            continue
+        wrapped = textwrap.wrap(
+            raw_line,
+            width=width,
+            initial_indent=indent,
+            subsequent_indent=indent,
+            break_long_words=True,
+            break_on_hyphens=False
+        )
+        out_lines.extend(wrapped if wrapped else [""])
+    return "\n".join(out_lines)
 
 def clear_screen():
     sys.stdout.write("\033[2J\033[3J\033[H")
@@ -67,7 +112,7 @@ def box_split_row(pal: dict, left_text: str, right_text: str, left_col: str = WH
     return f"{pal['bold']}│{left_col}{l_str}{pal['gray']}│{right_col}{r_str}{pal['bold']}│{RESET}"
 
 def render_nexus_logo(pal: dict):
-    cols = shutil.get_terminal_size((48, 24)).columns
+    cols = get_term_width()
     if cols >= 46:
         print(f"""{pal['bold']}
  ███╗   ██╗███████╗██╗  ██╗██╗   ██╗███████╗
@@ -151,7 +196,7 @@ def select_theme_menu(current_theme="Cyan") -> str:
             else:
                 print(f"  {SOFT_WHITE}  [ ] {name}{RESET}")
 
-        print(f"\n{WHITE}Pratinjau: {pal['bold']}NEXUS > Siap membantu.{RESET}")
+        print(f"\n{WHITE}Pratinjau: {pal['bold']}> Siap menganalisis dan membantu.{RESET}")
         key = _read_key()
         if key == "UP":
             idx = (idx - 1) % len(names)
@@ -163,49 +208,27 @@ def select_theme_menu(current_theme="Cyan") -> str:
 def show_welcome_animation(user_name: str, theme_name: str):
     pal = get_palette(theme_name)
     clear_screen()
-    steps = [
-        "Memverifikasi kunci akses AI...",
-        "Mengaktifkan sistem Auto-Backup...",
-        "Memuat modul hardware & software...",
-        "Sinkronisasi antarmuka selesai."
-    ]
-    print(f"{pal['bold']}[ INISIALISASI SISTEM ]{RESET}\n")
-    for s in steps:
-        print(f"  {pal['accent']}[*]{WHITE} {s}{RESET}")
-        time.sleep(0.35)
+    log_info("Memverifikasi konfigurasi...")
+    time.sleep(0.25)
+    log_info("Mengaktifkan Auto-Backup & Rollback...")
+    time.sleep(0.25)
+    log_info("Memuat modul hardware, software & AI skills...")
+    time.sleep(0.25)
+    log_ok("Sistem siap digunakan.")
     time.sleep(0.4)
 
     clear_screen()
-    cols = shutil.get_terminal_size((48, 24)).columns
-    if cols >= 62:
-        print(f"""{pal['bold']}
- ███████╗███████╗██╗      █████╗ ███╗   ███╗ █████╗ ████████╗
- ██╔════╝██╔════╝██║     ██╔══██╗████╗ ████║██╔══██╗╚══██╔══╝
- ███████╗█████╗  ██║     ███████║██╔████╔██║███████║   ██║   
- ╚════██║██╔══╝  ██║     ██╔══██║██║╚██╔╝██║██╔══██║   ██║   
- ███████║███████╗███████╗██║  ██║██║ ╚═╝ ██║██║  ██║   ██║   
- ╚══════╝╚══════╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚═╝  ╚═╝   ╚═╝   
-  ██████╗  █████╗ ████████╗ █████╗ ███╗   ██╗ ██████╗ 
-  ██╔══██╗██╔══██╗╚══██╔══╝██╔══██╗████╗  ██║██╔════╝ 
-  ██║  ██║███████║   ██║   ███████║██╔██╗ ██║██║  ███╗
-  ██║  ██║██╔══██║   ██║   ██╔══██║██║╚██╗██║██║   ██║
-  ██████╔╝██║  ██║   ██║   ██║  ██║██║ ╚████║╚██████╔╝
-  ╚═════╝ ╚═╝  ╚═╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝ 
-{RESET}""")
-    else:
-        render_nexus_logo(pal)
-        print(f"\n  {pal['bold']}SELAMAT DATANG{RESET}")
+    render_nexus_logo(pal)
+    print(f"\n  {pal['accent']}Halo, {WHITE}{user_name}{pal['accent']}. Lingkungan kerja siap.{RESET}\n")
+    time.sleep(1.0)
 
-    print(f"\n  {pal['accent']}Halo, {WHITE}{user_name}{pal['accent']}. Lingkungan kerja siap digunakan.{RESET}\n")
-    time.sleep(1.5)
-
-def print_main_banner(version: str, os_label: str, core_count: int, chat_count: int, backup_count: int, theme_name: str):
+def print_main_banner(version: str, os_label: str, core_count: int, skill_count: int, backup_count: int, theme_name: str):
     clear_screen()
     pal = get_palette(theme_name)
 
     render_nexus_logo(pal)
     print(box_top(pal))
     print(box_split_row(pal, f" NEXUS v{version}", " Github : NanzStudio", WHITE, pal["accent"]))
-    print(box_split_row(pal, f" {os_label}", f" {core_count} Inti | {backup_count} Backup", WHITE, pal["accent"]))
+    print(box_split_row(pal, f" {os_label}", f" {skill_count} Skill | {backup_count} Bkp", WHITE, pal["accent"]))
     print(box_bottom(pal))
-    print(f"{SOFT_WHITE} menu | status | setting | undo | clear | exit{RESET}\n")
+    print(f"{GRAY} menu | skills | status | setting | log | undo | clear{RESET}\n")
