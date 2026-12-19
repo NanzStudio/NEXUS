@@ -4,7 +4,9 @@ import re
 import io
 import json
 import time
+import hashlib
 import zipfile
+import getpass
 import urllib.parse
 import subprocess
 import requests
@@ -14,6 +16,7 @@ sys.path.insert(0, BASE_DIR)
 
 from modules.ui import (
     get_palette,
+    get_term_width,
     clear_screen,
     box_top,
     box_bottom,
@@ -45,13 +48,15 @@ from modules.skills import (
     get_active_skills_prompt,
 )
 
-LOCAL_VERSION = "1.1.0"
+LOCAL_VERSION = "1.2.1"
 GITHUB_REPO = "NanzStudio/NEXUS"
 REMOTE_VERSION_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
 
 DATA_DIR = os.path.join(BASE_DIR, ".nexus_data")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 MEMORY_FILE = os.path.join(DATA_DIR, "memory.json")
+NOTES_FILE = os.path.join(DATA_DIR, "notes.json")
+TODO_FILE = os.path.join(DATA_DIR, "todo.json")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 SKILLS_DIR = os.path.join(DATA_DIR, "skills")
 CMD_LOG_FILE = os.path.join(DATA_DIR, "command_history.log")
@@ -67,174 +72,310 @@ AVAILABLE_MODELS = [
     "gemini-2.5-pro",
 ]
 
+USER_ROLES = [
+    "Umum",
+    "Pelajar / Mahasiswa",
+    "Pengembang Perangkat Lunak",
+    "Administrator Sistem",
+]
+
 AI_STYLES = {
-    "Serius & Teliti": (
-        "Berbicaralah dengan gaya serius, tenang, analitis, dan sangat teliti. "
-        "Pecahkan masalah secara bertahap dan terstruktur, periksa potensi risiko "
-        "sebelum bertindak, serta jelaskan alasan teknis dengan jelas dan ringkas."
+    "Formal & Teliti": (
+        "Gunakan Bahasa Indonesia yang formal, profesional, tenang, analitis, dan sangat teliti. "
+        "Susun penjelasan secara terstruktur, periksa potensi risiko sebelum bertindak, "
+        "serta hindari bahasa yang terlalu santai."
     ),
-    "Ringkas & Langsung": (
-        "Berbicaralah dengan singkat, padat, langsung pada inti jawaban tanpa basa-basi."
+    "Ringkas & Profesional": (
+        "Gunakan Bahasa Indonesia yang formal, singkat, padat, dan langsung pada inti permasalahan."
     ),
-    "Santai": (
-        "Berbicaralah dengan santai namun tetap akurat dan jelas secara teknis."
+    "Edukasi & Mendalam": (
+        "Gunakan Bahasa Indonesia yang formal dan jelas dengan penjelasan bertahap yang mudah dipahami."
     ),
 }
 
 DEFAULT_SETTINGS = {
     "user_name": "",
+    "user_role": "Umum",
     "api_key": "",
+    "pin_hash": "",
     "theme": "Cyan",
     "shell_mode": "ask",        # "ask" | "auto" | "block"
     "detailed_log": True,       # True | False
-    "ai_style": "Serius & Teliti",
+    "ai_style": "Formal & Teliti",
     "ai_model": "gemini-3.5-flash-lite",
     "auto_backup": True,
     "shell_timeout": 120,
 }
 
+def _hash_pin(pin: str) -> str:
+    return hashlib.sha256(pin.encode("utf-8")).hexdigest()
+
+def load_json_file(path: str, default):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return default
+
+def save_json_file(path: str, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
 def load_config():
     if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
+        data = load_json_file(CONFIG_FILE, {})
+        if isinstance(data, dict) and data:
             merged = dict(DEFAULT_SETTINGS)
             merged.update(data)
-            # Migrasi dari confirm_shell lama ke shell_mode
             if "confirm_shell" in data and "shell_mode" not in data:
                 merged["shell_mode"] = "ask" if data["confirm_shell"] else "auto"
             return merged
-        except Exception:
-            pass
     return None
 
 def save_config(cfg: dict):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    save_json_file(CONFIG_FILE, cfg)
 
 def append_cmd_log(status: str, cmd: str, detail: str = ""):
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{ts}] [{status}] $ {cmd}"
+    entry = f"[{ts}] [{status}] $ {cmd}"
     if detail:
-        line += f" | {detail}"
+        entry += f" | {detail}"
     try:
         with open(CMD_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write(entry + "\n")
     except Exception:
         pass
 
-def load_memory(user_name: str):
+def load_memory(user_name: str, user_role: str = "Umum"):
     env_os, is_root = detect_environment()
     default_core = [
         f"Nama pengguna aktif adalah {user_name}.",
-        f"Lingkungan sistem operasi pengguna adalah {env_os} ({'Rooted' if is_root else 'Non-Root'})."
+        f"Peran pengguna adalah {user_role}.",
+        f"Lingkungan sistem operasi adalah {env_os} ({'Rooted' if is_root else 'Non-Root'})."
     ]
-    if os.path.exists(MEMORY_FILE):
-        try:
-            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                core = data.get("core", []) or default_core
-                chat = data.get("chat", [])
-                return {"core": core, "chat": chat}
-        except Exception:
-            pass
+    data = load_json_file(MEMORY_FILE, None)
+    if isinstance(data, dict):
+        core = data.get("core", []) or default_core
+        chat = data.get("chat", [])
+        return {"core": core, "chat": chat}
     mem = {"core": default_core, "chat": []}
-    save_memory(mem)
+    save_json_file(MEMORY_FILE, mem)
     return mem
 
 def save_memory(mem: dict):
-    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(mem, f, ensure_ascii=False, indent=2)
+    save_json_file(MEMORY_FILE, mem)
 
 def run_first_time_setup() -> dict:
     pal = get_palette("Cyan")
     clear_screen()
-    print(box_top(pal, f"SETUP AWAL v{LOCAL_VERSION}"))
+    print(box_top(pal, f"REGISTRASI PENGGUNA BARU v{LOCAL_VERSION}"))
     print(box_row(pal, " Github : NanzStudio", pal["accent"]))
     print(box_bottom(pal))
+    print()
+    print(wrap_text_for_term(
+        "Selamat datang di pengaturan awal. Silakan lengkapi profil singkat "
+        "berikut agar layanan dapat menyesuaikan kebutuhan kerja Anda dengan tepat."
+    ))
     print()
 
     user_name = ""
     while not user_name:
-        user_name = input(f"{pal['bold']}1. Masukkan Nama Panggilanmu > {WHITE}").strip()
+        user_name = input(f"{pal['bold']}1. Nama Panggilan Anda > {WHITE}").strip()
         sys.stdout.write(RESET)
 
-    print(f"\n{pal['accent']}2. Panduan Gemini API Key{RESET}")
-    print(f"{GRAY}   Buka https://aistudio.google.com -> Get API key -> Create API key{RESET}")
-    api_key = ""
-    while not api_key:
-        api_key = input(f"{pal['bold']}   Tempel Gemini API Key > {WHITE}").strip()
-        sys.stdout.write(RESET)
-
-    confirm = input(f"\n{pal['bold']}3. Konfirmasi sebelum eksekusi shell? (y/n) [y] > {WHITE}").strip().lower()
+    print(f"\n{pal['accent']}2. Pilih Profil Peran Anda:{RESET}")
+    for i, r in enumerate(USER_ROLES, 1):
+        print(f"   {pal['accent']}[{i}]{WHITE} {r}{RESET}")
+    role_in = input(f"{pal['bold']}   Pilih nomor [1-{len(USER_ROLES)}] (default 1) > {WHITE}").strip()
     sys.stdout.write(RESET)
-    shell_mode = "auto" if confirm == "n" else "ask"
+    user_role = USER_ROLES[int(role_in) - 1] if role_in.isdigit() and 1 <= int(role_in) <= len(USER_ROLES) else USER_ROLES[0]
 
-    input(f"\n{pal['accent']}Tekan Enter untuk memilih warna aksen...{RESET}")
+    print(f"\n{pal['accent']}3. Kunci API Gemini (Google AI Studio){RESET}")
+    print(f"{GRAY}   a. Buka https://aistudio.google.com melalui peramban{RESET}")
+    print(f"{GRAY}   b. Masuk dengan akun Google, pilih 'Get API key' > 'Create API key'{RESET}")
+    print(f"{GRAY}   c. Salin kunci API lalu tempelkan di bawah ini{RESET}")
+    api_key = ""
+    while len(api_key) < 10:
+        api_key = input(f"{pal['bold']}   Tempel Kunci API > {WHITE}").strip()
+        sys.stdout.write(RESET)
+        if len(api_key) < 10:
+            log_warn("Format kunci API terlalu pendek. Silakan periksa kembali.")
+
+    print(f"\n{pal['accent']}4. Kebijakan Konfirmasi Perintah Terminal{RESET}")
+    print(f"   {pal['accent']}[1]{WHITE} Tanya Dulu (Direkomendasikan){RESET}")
+    print(f"   {pal['accent']}[2]{WHITE} Otomatis Tanpa Konfirmasi{RESET}")
+    print(f"   {pal['accent']}[3]{WHITE} Blokir Semua Perintah Terminal{RESET}")
+    m_in = input(f"{pal['bold']}   Pilih nomor [1-3] (default 1) > {WHITE}").strip()
+    sys.stdout.write(RESET)
+    shell_mode = {"2": "auto", "3": "block"}.get(m_in, "ask")
+
+    pin_raw = getpass.getpass(f"\n{pal['bold']}5. Buat PIN Keamanan (opsional, Enter untuk lewati) > {RESET}").strip()
+    pin_hash = _hash_pin(pin_raw) if pin_raw else ""
+
+    input(f"\n{pal['accent']}Tekan Enter untuk memilih warna aksen antarmuka...{RESET}")
     chosen_theme = select_theme_menu("Cyan")
 
     cfg = dict(DEFAULT_SETTINGS)
     cfg.update({
         "user_name": user_name,
+        "user_role": user_role,
         "api_key": api_key,
+        "pin_hash": pin_hash,
         "theme": chosen_theme,
         "shell_mode": shell_mode,
     })
     save_config(cfg)
-    load_memory(user_name)
-    show_welcome_animation(user_name, chosen_theme)
+    load_memory(user_name, user_role)
+    show_welcome_animation(user_name, user_role, chosen_theme)
     return cfg
+
+def verify_login_pin(cfg: dict) -> bool:
+    pin_hash = cfg.get("pin_hash", "")
+    if not pin_hash:
+        return True
+    pal = get_palette(cfg.get("theme", "Cyan"))
+    clear_screen()
+    print(box_top(pal, "AUTENTIKASI PENGGUNA"))
+    print(box_row(pal, f" Pengguna : {cfg.get('user_name', '-')}", WHITE))
+    print(box_bottom(pal))
+    print()
+    for attempt in range(3):
+        pin_in = getpass.getpass(f"{pal['bold']}Masukkan PIN Keamanan > {RESET}").strip()
+        if _hash_pin(pin_in) == pin_hash:
+            log_ok("Autentikasi berhasil.")
+            time.sleep(0.5)
+            return True
+        log_error(f"PIN tidak sesuai. Sisa percobaan: {2 - attempt}")
+    return False
+
+def open_notes_menu(cfg: dict):
+    pal = get_palette(cfg.get("theme", "Cyan"))
+    while True:
+        clear_screen()
+        notes = load_json_file(NOTES_FILE, [])
+        print(box_top(pal, "CATATAN LOKAL"))
+        print(box_bottom(pal))
+        print()
+        if not notes:
+            print(f"  {GRAY}Belum ada catatan tersimpan.{RESET}")
+        else:
+            for i, n in enumerate(notes, 1):
+                print(f"  {pal['accent']}[{i}]{WHITE} {n['title']}{RESET} {GRAY}({n['time']}){RESET}")
+                print(f"      {GRAY}{n['content']}{RESET}")
+        print(f"\n  {pal['accent']}[a]{WHITE} Tambah Catatan  {pal['accent']}[d]{WHITE} Hapus  {pal['accent']}[0]{WHITE} Kembali\n")
+        p = input(f"{pal['bold']}Pilih > {WHITE}").strip().lower()
+        sys.stdout.write(RESET)
+        if p == "a":
+            title = input(f"{pal['accent']}Judul > {WHITE}").strip()
+            content = input(f"{pal['accent']}Isi catatan > {WHITE}").strip()
+            sys.stdout.write(RESET)
+            if title and content:
+                notes.append({"title": title, "content": content, "time": time.strftime("%Y-%m-%d %H:%M")})
+                save_json_file(NOTES_FILE, notes)
+                log_ok("Catatan berhasil disimpan.")
+                time.sleep(0.8)
+        elif p == "d" and notes:
+            num = input(f"{pal['accent']}Nomor catatan yang dihapus > {WHITE}").strip()
+            sys.stdout.write(RESET)
+            if num.isdigit() and 1 <= int(num) <= len(notes):
+                notes.pop(int(num) - 1)
+                save_json_file(NOTES_FILE, notes)
+                log_ok("Catatan telah dihapus.")
+                time.sleep(0.8)
+        elif p == "0":
+            return
+
+def open_todo_menu(cfg: dict):
+    pal = get_palette(cfg.get("theme", "Cyan"))
+    while True:
+        clear_screen()
+        todos = load_json_file(TODO_FILE, [])
+        print(box_top(pal, "DAFTAR TUGAS HARIAN"))
+        print(box_bottom(pal))
+        print()
+        if not todos:
+            print(f"  {GRAY}Belum ada tugas terdaftar.{RESET}")
+        else:
+            for i, t in enumerate(todos, 1):
+                mark = f"{GREEN}[SELESAI]{RESET}" if t.get("done") else f"{YELLOW}[AKTIF]{RESET}"
+                print(f"  {pal['accent']}[{i}]{RESET} {mark} {WHITE}{t['task']}{RESET}")
+        print(f"\n  {pal['accent']}[a]{WHITE} Tambah  {pal['accent']}[t]{WHITE} Ubah Status  {pal['accent']}[d]{WHITE} Hapus  {pal['accent']}[0]{WHITE} Kembali\n")
+        p = input(f"{pal['bold']}Pilih > {WHITE}").strip().lower()
+        sys.stdout.write(RESET)
+        if p == "a":
+            task = input(f"{pal['accent']}Deskripsi tugas > {WHITE}").strip()
+            sys.stdout.write(RESET)
+            if task:
+                todos.append({"task": task, "done": False})
+                save_json_file(TODO_FILE, todos)
+                log_ok("Tugas berhasil ditambahkan.")
+                time.sleep(0.6)
+        elif p == "t" and todos:
+            num = input(f"{pal['accent']}Nomor tugas > {WHITE}").strip()
+            sys.stdout.write(RESET)
+            if num.isdigit() and 1 <= int(num) <= len(todos):
+                todos[int(num) - 1]["done"] = not todos[int(num) - 1].get("done", False)
+                save_json_file(TODO_FILE, todos)
+        elif p == "d" and todos:
+            num = input(f"{pal['accent']}Nomor tugas yang dihapus > {WHITE}").strip()
+            sys.stdout.write(RESET)
+            if num.isdigit() and 1 <= int(num) <= len(todos):
+                todos.pop(int(num) - 1)
+                save_json_file(TODO_FILE, todos)
+        elif p == "0":
+            return
 
 def open_skills_menu(cfg: dict):
     while True:
         pal = get_palette(cfg.get("theme", "Cyan"))
         clear_screen()
         skills = list_skills(SKILLS_DIR)
-        print(box_top(pal, "AI SKILLS (REPO GITHUB)"))
+        print(box_top(pal, "KEAHLIAN AI (REPOSITORI GITHUB)"))
         print(box_bottom(pal))
         print()
 
         if not skills:
-            print(f"  {GRAY}Belum ada skill terpasang.{RESET}")
+            print(f"  {GRAY}Belum ada keahlian tambahan yang terpasang.{RESET}")
         else:
             for i, s in enumerate(skills, 1):
-                st = f"{GREEN}[AKTIF]{RESET}" if s.get("enabled") else f"{YELLOW}[OFF]{RESET}"
-                print(f"  {pal['accent']}[{i}]{RESET} {st} {WHITE}{s['name']}{RESET} {GRAY}({s.get('size', 0)} char){RESET}")
+                st = f"{GREEN}[AKTIF]{RESET}" if s.get("enabled") else f"{YELLOW}[NONAKTIF]{RESET}"
+                print(f"  {pal['accent']}[{i}]{RESET} {st} {WHITE}{s['name']}{RESET} {GRAY}({s.get('size', 0)} karakter){RESET}")
 
         print(f"""
-  {pal['accent']}[a]{WHITE} Tambah Skill dari Repo GitHub (URL)
-  {pal['accent']}[t]{WHITE} Aktif/Nonaktifkan Skill
-  {pal['accent']}[d]{WHITE} Hapus Skill
+  {pal['accent']}[a]{WHITE} Pasang dari URL Repositori GitHub
+  {pal['accent']}[t]{WHITE} Aktifkan / Nonaktifkan
+  {pal['accent']}[d]{WHITE} Hapus Keahlian
   {pal['accent']}[0]{WHITE} Kembali
 """)
         pilih = input(f"{pal['bold']}Pilih > {WHITE}").strip().lower()
         sys.stdout.write(RESET)
 
         if pilih == "a":
-            url = input(f"{pal['accent']}Tempel URL Repo/File GitHub > {WHITE}").strip()
+            url = input(f"{pal['accent']}Tempel URL GitHub > {WHITE}").strip()
             sys.stdout.write(RESET)
             if url:
-                custom = input(f"{GRAY}Nama skill (kosongkan untuk otomatis) > {WHITE}").strip()
+                custom = input(f"{GRAY}Nama khusus (kosongkan untuk otomatis) > {WHITE}").strip()
                 sys.stdout.write(RESET)
-                log_info(f"Mengunduh skill dari {url}...")
+                log_info(f"Mengunduh berkas keahlian dari {url}...")
                 ok, msg = install_skill_from_url(SKILLS_DIR, url, custom)
                 (log_ok if ok else log_error)(msg)
-                time.sleep(1.5)
+                time.sleep(1.2)
         elif pilih == "t" and skills:
-            num = input(f"{pal['accent']}Nomor skill > {WHITE}").strip()
+            num = input(f"{pal['accent']}Nomor keahlian > {WHITE}").strip()
             sys.stdout.write(RESET)
             if num.isdigit() and 1 <= int(num) <= len(skills):
                 ok, msg = toggle_skill(SKILLS_DIR, skills[int(num) - 1]["name"])
                 (log_ok if ok else log_error)(msg)
-                time.sleep(1.0)
+                time.sleep(0.9)
         elif pilih == "d" and skills:
-            num = input(f"{pal['accent']}Nomor skill yang dihapus > {WHITE}").strip()
+            num = input(f"{pal['accent']}Nomor keahlian yang dihapus > {WHITE}").strip()
             sys.stdout.write(RESET)
             if num.isdigit() and 1 <= int(num) <= len(skills):
                 ok, msg = remove_skill(SKILLS_DIR, skills[int(num) - 1]["name"])
                 (log_ok if ok else log_error)(msg)
-                time.sleep(1.0)
+                time.sleep(0.9)
         elif pilih == "0":
             return
 
@@ -245,83 +386,100 @@ def open_settings_menu(cfg: dict) -> dict:
         mode_labels = {
             "ask": "Tanya Dulu (Aman)",
             "auto": "Otomatis Langsung",
-            "block": "Blokir Semua Shell",
+            "block": "Blokir Semua Perintah",
         }
         masked_key = cfg["api_key"][:6] + "••••••" + cfg["api_key"][-4:] if len(cfg["api_key"]) > 10 else "••••••"
+        pin_status = "Aktif" if cfg.get("pin_hash") else "Nonaktif"
 
-        print(box_top(pal, "PENGATURAN LENGKAP"))
+        print(box_top(pal, "PENGATURAN SISTEM"))
         print(box_row(pal, " Github : NanzStudio", pal["accent"]))
         print(box_bottom(pal))
         print()
-        print(f"  {pal['accent']}[1]{WHITE} Nama Pengguna   : {cfg['user_name']}{RESET}")
-        print(f"  {pal['accent']}[2]{WHITE} Warna Tema      : {cfg['theme']}{RESET}")
-        print(f"  {pal['accent']}[3]{WHITE} Mode Shell      : {mode_labels.get(cfg.get('shell_mode', 'ask'))}{RESET}")
-        print(f"  {pal['accent']}[4]{WHITE} Log Detail      : {'Aktif' if cfg.get('detailed_log', True) else 'Ringkas'}{RESET}")
-        print(f"  {pal['accent']}[5]{WHITE} Gaya Respon AI  : {cfg.get('ai_style', 'Serius & Teliti')}{RESET}")
-        print(f"  {pal['accent']}[6]{WHITE} Model AI        : {cfg.get('ai_model', AVAILABLE_MODELS[0])}{RESET}")
-        print(f"  {pal['accent']}[7]{WHITE} Auto-Backup     : {'Aktif' if cfg.get('auto_backup', True) else 'Nonaktif'}{RESET}")
-        print(f"  {pal['accent']}[8]{WHITE} Timeout Shell   : {cfg.get('shell_timeout', 120)} detik{RESET}")
-        print(f"  {pal['accent']}[9]{WHITE} Kelola AI Skills ({len(list_skills(SKILLS_DIR))} terpasang){RESET}")
-        print(f"  {GRAY}[k] Ganti API Key   : {masked_key}{RESET}")
-        print(f"\n  {pal['accent']}[0]{WHITE} Kembali{RESET}\n")
+        print(f"  {pal['accent']}[1]{WHITE} Nama Pengguna      : {cfg['user_name']}{RESET}")
+        print(f"  {pal['accent']}[2]{WHITE} Profil Peran       : {cfg.get('user_role', 'Umum')}{RESET}")
+        print(f"  {pal['accent']}[3]{WHITE} Warna Tema         : {cfg['theme']}{RESET}")
+        print(f"  {pal['accent']}[4]{WHITE} Mode Perintah      : {mode_labels.get(cfg.get('shell_mode', 'ask'))}{RESET}")
+        print(f"  {pal['accent']}[5]{WHITE} Rincian Log        : {'Lengkap' if cfg.get('detailed_log', True) else 'Ringkas'}{RESET}")
+        print(f"  {pal['accent']}[6]{WHITE} Gaya Bahasa AI     : {cfg.get('ai_style', 'Formal & Teliti')}{RESET}")
+        print(f"  {pal['accent']}[7]{WHITE} Model AI           : {cfg.get('ai_model', AVAILABLE_MODELS[0])}{RESET}")
+        print(f"  {pal['accent']}[8]{WHITE} Cadangan Otomatis  : {'Aktif' if cfg.get('auto_backup', True) else 'Nonaktif'}{RESET}")
+        print(f"  {pal['accent']}[9]{WHITE} Batas Waktu Proses : {cfg.get('shell_timeout', 120)} detik{RESET}")
+        print(f"  {pal['accent']}[p]{WHITE} PIN Keamanan       : {pin_status}{RESET}")
+        print(f"  {pal['accent']}[s]{WHITE} Keahlian AI ({len(list_skills(SKILLS_DIR))} terpasang){RESET}")
+        print(f"  {GRAY}[k] Kunci API Gemini   : {masked_key}{RESET}")
+        print(f"\n  {pal['accent']}[0]{WHITE} Kembali ke Layar Utama{RESET}\n")
 
         pilih = input(f"{pal['bold']}Pilih menu > {WHITE}").strip().lower()
         sys.stdout.write(RESET)
 
         if pilih == "1":
-            nama_baru = input(f"{pal['accent']}Nama baru > {WHITE}").strip()
+            nama_baru = input(f"{pal['accent']}Masukkan nama baru > {WHITE}").strip()
             sys.stdout.write(RESET)
             if nama_baru:
                 lama = cfg["user_name"]
                 cfg["user_name"] = nama_baru
                 save_config(cfg)
-                mem = load_memory(nama_baru)
+                mem = load_memory(nama_baru, cfg.get("user_role", "Umum"))
                 mem["core"] = [
                     f"Nama pengguna aktif adalah {nama_baru}." if lama in item else item
                     for item in mem["core"]
                 ]
                 save_memory(mem)
-                log_ok(f"Nama diperbarui menjadi {nama_baru}.")
+                log_ok(f"Nama pengguna diperbarui menjadi {nama_baru}.")
                 time.sleep(0.8)
         elif pilih == "2":
-            cfg["theme"] = select_theme_menu(cfg.get("theme", "Cyan"))
+            cur = cfg.get("user_role", USER_ROLES[0])
+            idx = USER_ROLES.index(cur) if cur in USER_ROLES else 0
+            cfg["user_role"] = USER_ROLES[(idx + 1) % len(USER_ROLES)]
             save_config(cfg)
         elif pilih == "3":
+            cfg["theme"] = select_theme_menu(cfg.get("theme", "Cyan"))
+            save_config(cfg)
+        elif pilih == "4":
             order = ["ask", "auto", "block"]
             cur = cfg.get("shell_mode", "ask")
             cfg["shell_mode"] = order[(order.index(cur) + 1) % len(order)]
             save_config(cfg)
-        elif pilih == "4":
+        elif pilih == "5":
             cfg["detailed_log"] = not cfg.get("detailed_log", True)
             save_config(cfg)
-        elif pilih == "5":
+        elif pilih == "6":
             styles = list(AI_STYLES.keys())
             cur = cfg.get("ai_style", styles[0])
             cfg["ai_style"] = styles[(styles.index(cur) + 1) % len(styles)]
             save_config(cfg)
-        elif pilih == "6":
+        elif pilih == "7":
             cur = cfg.get("ai_model", AVAILABLE_MODELS[0])
             idx = AVAILABLE_MODELS.index(cur) if cur in AVAILABLE_MODELS else 0
             cfg["ai_model"] = AVAILABLE_MODELS[(idx + 1) % len(AVAILABLE_MODELS)]
             save_config(cfg)
-        elif pilih == "7":
+        elif pilih == "8":
             cfg["auto_backup"] = not cfg.get("auto_backup", True)
             save_config(cfg)
-        elif pilih == "8":
+        elif pilih == "9":
             timeouts = [30, 60, 120, 300]
             cur = cfg.get("shell_timeout", 120)
             idx = timeouts.index(cur) if cur in timeouts else 2
             cfg["shell_timeout"] = timeouts[(idx + 1) % len(timeouts)]
             save_config(cfg)
-        elif pilih == "9":
+        elif pilih == "p":
+            new_pin = getpass.getpass(f"{pal['accent']}Masukkan PIN baru (kosongkan untuk menonaktifkan) > {RESET}").strip()
+            cfg["pin_hash"] = _hash_pin(new_pin) if new_pin else ""
+            save_config(cfg)
+            log_ok("Pengaturan PIN keamanan telah diperbarui.")
+            time.sleep(0.8)
+        elif pilih == "s":
             open_skills_menu(cfg)
         elif pilih == "k":
-            key_baru = input(f"{pal['accent']}Tempel Gemini API Key baru > {WHITE}").strip()
+            key_baru = input(f"{pal['accent']}Tempel Kunci API Gemini baru > {WHITE}").strip()
             sys.stdout.write(RESET)
-            if key_baru:
+            if len(key_baru) >= 10:
                 cfg["api_key"] = key_baru
                 save_config(cfg)
-                log_ok("API Key berhasil diperbarui.")
+                log_ok("Kunci API berhasil diperbarui.")
+                time.sleep(0.8)
+            else:
+                log_warn("Format kunci API tidak valid.")
                 time.sleep(0.8)
         elif pilih == "0":
             return cfg
@@ -334,9 +492,9 @@ def check_github_update(pal: dict):
             remote_ver = str(data.get("version", "")).strip()
             notes = str(data.get("release_notes", "")).strip()
             if remote_ver and remote_ver != LOCAL_VERSION:
-                log_warn(f"Pembaruan tersedia: v{remote_ver} (saat ini v{LOCAL_VERSION})")
+                log_warn(f"Pembaruan tersedia: v{remote_ver} (versi terpasang v{LOCAL_VERSION})")
                 if notes:
-                    print(f"{GRAY}Catatan: {notes}{RESET}")
+                    print(f"{GRAY}Catatan rilis: {notes}{RESET}")
                 jawab = input(f"{pal['accent']}Pasang pembaruan sekarang? (y/n) > {WHITE}").strip().lower()
                 sys.stdout.write(RESET)
                 if jawab == "y":
@@ -348,21 +506,21 @@ def perform_update(pal: dict):
     log_info(f"Memeriksa pembaruan dari {GITHUB_REPO}...")
     try:
         if os.path.exists(os.path.join(BASE_DIR, ".git")):
-            log_info("Menjalankan: git pull --rebase")
+            log_info("Menjalankan sinkronisasi: git pull --rebase")
             res = subprocess.run(["git", "-C", BASE_DIR, "pull", "--rebase"], text=True, capture_output=True, timeout=30)
             if res.returncode == 0:
-                log_ok("Pembaruan git berhasil. Memulai ulang...")
+                log_ok("Pembaruan berhasil diterapkan. Aplikasi akan dimulai ulang.")
                 time.sleep(1.0)
                 os.execv(sys.executable, [sys.executable] + sys.argv)
             else:
-                log_error(f"Gagal update via git: {res.stderr.strip()}")
+                log_error(f"Pembaruan melalui git gagal: {res.stderr.strip()}")
                 return
 
         zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.zip"
-        log_info(f"Mengunduh arsip dari {zip_url}...")
+        log_info(f"Mengunduh arsip pembaruan dari {zip_url}...")
         resp = requests.get(zip_url, timeout=30)
         if resp.status_code != 200:
-            log_error(f"Repositori tidak dapat dijangkau (HTTP {resp.status_code}).")
+            log_error(f"Repositori belum dapat diakses (kode HTTP {resp.status_code}).")
             return
 
         with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
@@ -378,37 +536,51 @@ def perform_update(pal: dict):
                 with open(dest_path, "wb") as out_f:
                     out_f.write(zf.read(member))
 
-        log_ok("Pembaruan berhasil dipasang. Memulai ulang...")
+        log_ok("Pembaruan berhasil dipasang. Aplikasi akan dimulai ulang.")
         time.sleep(1.0)
         os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception as e:
-        log_error(f"Kendala saat pembaruan: {str(e)}")
+        log_error(f"Terjadi kendala saat pembaruan: {str(e)}")
+
+def export_chat_history(user_name: str):
+    mem = load_memory(user_name)
+    out_file = os.path.join(DOWNLOAD_DIR, f"riwayat_obrolan_{int(time.time())}.txt")
+    lines = []
+    for msg in mem["chat"]:
+        role = msg.get("role", "unknown").upper()
+        for part in msg.get("parts", []):
+            if "text" in part:
+                lines.append(f"[{role}]\n{part['text']}\n")
+    with open(out_file, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    log_ok(f"Riwayat obrolan disimpan ke: {out_file}")
 
 def show_full_menu(pal: dict):
     print()
     print(f"{pal['bold']}DAFTAR PERINTAH UTAMA{RESET}")
-    print(f"{GRAY}{'─' * min(44, get_term_width() - 2)}{RESET}")
+    print(f"{GRAY}{'─' * min(46, get_term_width() - 2)}{RESET}")
     cmds = [
-        ("menu", "Tampilkan seluruh daftar perintah"),
-        ("skills", "Kelola & pasang AI Skill dari repo GitHub"),
-        ("status", "Informasi sistem, RAM, CPU & suhu"),
-        ("setting", "Ubah seluruh pengaturan aplikasi & AI"),
-        ("log", "Riwayat 30 eksekusi perintah terakhir"),
-        ("backup", "Daftar snapshot Auto-Backup tersimpan"),
-        ("undo", "Pulihkan file dari Auto-Backup terakhir"),
-        ("memori", "Lihat memori inti & jumlah riwayat"),
-        ("update", "Perbarui aplikasi dari GitHub"),
-        ("clear", "Bersihkan layar & tampilkan banner"),
-        ("reset", "Hapus riwayat obrolan"),
-        ("exit", "Keluar dari sesi"),
+        ("menu", "Menampilkan seluruh daftar perintah"),
+        ("skills", "Mengelola & memasang keahlian AI dari GitHub"),
+        ("catatan", "Mengelola catatan lokal pribadi"),
+        ("todo", "Mengelola daftar tugas harian"),
+        ("status", "Menampilkan spesifikasi sistem, RAM & suhu"),
+        ("env", "Menampilkan direktori aktif & variabel sistem"),
+        ("setting", "Mengubah seluruh pengaturan aplikasi & AI"),
+        ("log", "Menampilkan 30 catatan proses terakhir"),
+        ("log clear", "Membersihkan file catatan log"),
+        ("export", "Mengekspor riwayat obrolan ke berkas .txt"),
+        ("backup", "Menampilkan daftar titik cadangan otomatis"),
+        ("undo", "Memulihkan berkas dari cadangan terakhir"),
+        ("memori", "Menampilkan memori inti & jumlah pesan"),
+        ("update", "Memeriksa & memasang pembaruan GitHub"),
+        ("clear", "Membersihkan layar & menampilkan tajuk awal"),
+        ("reset", "Mengosongkan riwayat obrolan"),
+        ("exit", "Mengakhiri sesi dengan aman"),
     ]
     for k, v in cmds:
-        print(f"  {pal['accent']}{k:<8}{RESET} : {WHITE}{v}{RESET}")
+        print(f"  {pal['accent']}{k:<10}{RESET} : {WHITE}{v}{RESET}")
     print()
-
-def get_term_width() -> int:
-    import shutil
-    return max(32, shutil.get_terminal_size((48, 24)).columns)
 
 def prepare_api_context(chat_list, limit=30):
     sliced = chat_list[-limit:]
@@ -423,26 +595,26 @@ def prepare_api_context(chat_list, limit=30):
 
 def build_system_instruction(cfg: dict, mem: dict):
     user_name = cfg["user_name"]
+    user_role = cfg.get("user_role", "Umum")
     core_facts = "\n".join(f"- {item}" for item in mem["core"])
-    style_desc = AI_STYLES.get(cfg.get("ai_style", "Serius & Teliti"), AI_STYLES["Serius & Teliti"])
+    style_desc = AI_STYLES.get(cfg.get("ai_style", "Formal & Teliti"), AI_STYLES["Formal & Teliti"])
     skills_block = get_active_skills_prompt(SKILLS_DIR)
 
     return {
         "parts": [{
             "text": (
-                f"Kamu adalah asisten terminal cerdas lintas platform versi {LOCAL_VERSION} yang diciptakan oleh NanzStudio.\n"
-                f"Pengguna yang berinteraksi denganmu bernama {user_name}.\n\n"
-                "GAYA KOMUNIKASI:\n"
+                f"Anda adalah asisten terminal profesional versi {LOCAL_VERSION} yang dikembangkan oleh NanzStudio.\n"
+                f"Pengguna yang sedang berinteraksi adalah {user_name} dengan peran {user_role}.\n\n"
+                "STANDAR GAYA BAHASA:\n"
                 f"- {style_desc}\n"
-                "- DILARANG KERAS menyebut nama dirimu sendiri (jangan pernah menulis 'NEXUS', 'Saya NEXUS', atau 'Halo, NEXUS siap membantu'). Cukup sapa nama pengguna jika perlu atau langsung jawab ke inti pembahasan.\n"
-                "- Jika pengguna bertanya siapa pembuatmu, jawab bahwa pembuatmu adalah NanzStudio.\n"
-                "- DILARANG menggunakan format Markdown seperti *bold*, **bold**, _italic_, atau simbol # pada jawabanmu. Gunakan teks polos dengan baris yang rapi dan mudah dibaca di terminal.\n\n"
-                "ATURAN KETAT EKSEKUSI PERINTAH (WAJIB DIPATUHI):\n"
-                "- JANGAN PERNAH langsung menjalankan `jalankan_perintah_shell`, `tulis_file`, `kontrol_hardware`, `update_sistem`, atau aksi pengubah sistem lainnya jika pengguna HANYA bertanya, berdiskusi, meminta pendapat, atau belum memberi perintah eksplisit.\n"
-                "- Jalankan tool eksekusi HANYA ketika pengguna benar-benar menyuruh secara jelas (contoh: 'jalankan...', 'eksekusi...', 'install...', 'buat file...', 'hapus...', 'update sekarang').\n"
-                "- Jika permintaan masih ambigu atau berisiko, jelaskan rencana tindakan secara singkat dan minta persetujuan pengguna terlebih dahulu.\n\n"
-                "ATURAN KESELAMATAN FILE:\n"
-                "- DILARANG memodifikasi atau menghapus isi direktori utama (~ atau /sdcard) secara massal.\n\n"
+                "- DILARANG menyebut nama diri Anda sendiri (jangan menulis 'NEXUS', 'Saya NEXUS', atau kalimat perkenalan diri serupa).\n"
+                "- Jika ditanya mengenai pembuat aplikasi, jawab bahwa pembuatnya adalah NanzStudio.\n"
+                "- Jangan menggunakan format Markdown (*bold*, **bold**, _italic_, #). Gunakan teks polos yang rapi dengan spasi paragraf yang nyaman dibaca di layar terminal.\n\n"
+                "KEBIJAKAN KEAMANAN & PENJALANAN PERINTAH:\n"
+                "- JANGAN PERNAH memanggil tool pengubah sistem, `jalankan_perintah_shell`, `tulis_file`, `kontrol_hardware`, atau `update_sistem` apabila pengguna hanya bertanya, berdiskusi, atau belum memberikan instruksi secara tegas.\n"
+                "- Jalankan tool tersebut HANYA apabila pengguna memberikan instruksi yang jelas dan spesifik.\n"
+                "- Apabila permintaan berisiko atau kurang jelas, jelaskan langkah yang direncanakan terlebih dahulu dan minta konfirmasi pengguna.\n"
+                "- Dilarang memodifikasi atau menghapus isi direktori utama (~ atau /sdcard) secara massal.\n\n"
                 "DATA INTI PENGGUNA:\n"
                 f"{core_facts}"
                 f"{skills_block}"
@@ -450,33 +622,33 @@ def build_system_instruction(cfg: dict, mem: dict):
         }]
     }
 
-def download_media(url: str, tipe: str = "video", pal=None) -> str:
-    log_info(f"Mengunduh media ({tipe}): {url}")
+def download_media(url: str, tipe: str = "video") -> str:
+    log_info(f"Memulai pengunduhan media ({tipe}): {url}")
     ts = int(time.time())
     if tipe == "audio":
-        out_tmpl = os.path.join(DOWNLOAD_DIR, f"nexus_audio_{ts}.%(ext)s")
+        out_tmpl = os.path.join(DOWNLOAD_DIR, f"media_audio_{ts}.%(ext)s")
         cmd = f'yt-dlp -x --audio-format mp3 -o "{out_tmpl}" "{url}"'
     else:
-        out_tmpl = os.path.join(DOWNLOAD_DIR, f"nexus_media_{ts}.%(ext)s")
+        out_tmpl = os.path.join(DOWNLOAD_DIR, f"media_video_{ts}.%(ext)s")
         cmd = f'yt-dlp -f "best[height<=720][ext=mp4]/best[ext=mp4]/best" -o "{out_tmpl}" "{url}"'
 
     try:
         res = subprocess.run(cmd, shell=True, text=True, capture_output=True, timeout=180)
         if res.returncode != 0:
-            log_error(f"Unduhan gagal (exit code {res.returncode}).")
-            return "Gagal mengunduh media. Pastikan tautan valid dan publik."
+            log_error(f"Pengunduhan gagal (kode keluar {res.returncode}).")
+            return "Pengunduhan gagal. Pastikan tautan valid dan dapat diakses publik."
         kandidat = [os.path.join(DOWNLOAD_DIR, f) for f in os.listdir(DOWNLOAD_DIR) if str(ts) in f]
         if kandidat:
-            log_ok(f"Tersimpan di: {kandidat[0]}")
+            log_ok(f"Berkas tersimpan di: {kandidat[0]}")
             return f"Media berhasil diunduh dan disimpan di: {kandidat[0]}"
-        log_warn("Proses selesai tetapi file tidak ditemukan.")
-        return "Proses unduh selesai, namun file tidak ditemukan di folder unduhan."
+        log_warn("Proses selesai namun berkas hasil tidak ditemukan.")
+        return "Proses selesai namun berkas tidak ditemukan di direktori unduhan."
     except Exception as e:
-        log_error(f"Kendala unduh: {str(e)}")
-        return f"Kendala pada pengunduh media: {str(e)}"
+        log_error(f"Kendala pengunduhan: {str(e)}")
+        return f"Kendala pada layanan unduhan: {str(e)}"
 
-def cari_gambar_pinterest(kata_kunci: str, pal=None) -> str:
-    log_info(f"Mencari gambar: {kata_kunci}")
+def cari_gambar_pinterest(kata_kunci: str) -> str:
+    log_info(f"Mencari referensi gambar: {kata_kunci}")
     try:
         q = urllib.parse.quote(f"site:pinterest.com {kata_kunci}")
         headers = {"User-Agent": "Mozilla/5.0"}
@@ -492,15 +664,15 @@ def cari_gambar_pinterest(kata_kunci: str, pal=None) -> str:
                 img_data = requests.get(img_url, headers=headers, timeout=10)
                 if img_data.status_code == 200 and len(img_data.content) > 5000:
                     ext = "png" if ".png" in img_url.lower() else "jpg"
-                    file_path = os.path.join(DOWNLOAD_DIR, f"pinterest_{int(time.time())}.{ext}")
+                    file_path = os.path.join(DOWNLOAD_DIR, f"gambar_{int(time.time())}.{ext}")
                     with open(file_path, "wb") as f:
                         f.write(img_data.content)
-                    log_ok(f"Gambar tersimpan: {file_path}")
-                    return f"Gambar ditemukan dan disimpan di: {file_path}"
+                    log_ok(f"Gambar tersimpan di: {file_path}")
+                    return f"Gambar berhasil ditemukan dan disimpan di: {file_path}"
             except Exception:
                 continue
-        log_warn(f"Gambar tidak ditemukan untuk '{kata_kunci}'.")
-        return f"Tidak menemukan gambar yang cocok untuk '{kata_kunci}'."
+        log_warn(f"Tidak ditemukan gambar yang sesuai untuk '{kata_kunci}'.")
+        return f"Tidak ditemukan gambar yang sesuai untuk '{kata_kunci}'."
     except Exception as e:
         log_error(f"Kendala pencarian gambar: {str(e)}")
         return f"Kendala saat mencari gambar: {str(e)}"
@@ -508,20 +680,20 @@ def cari_gambar_pinterest(kata_kunci: str, pal=None) -> str:
 def read_local_file(path_file: str, cfg: dict) -> str:
     target = os.path.expanduser(path_file)
     if cfg.get("detailed_log", True):
-        log_info(f"Membaca file: {target}")
+        log_info(f"Membaca berkas: {target}")
     if not os.path.exists(target):
-        log_error(f"File tidak ditemukan: {target}")
-        return f"File '{target}' tidak ditemukan."
+        log_error(f"Berkas tidak ditemukan: {target}")
+        return f"Berkas '{target}' tidak ditemukan."
     try:
         with open(target, "r", encoding="utf-8", errors="replace") as f:
             isi = f.read()
         if len(isi) > 12000:
-            log_warn("File besar, bagian tengah dipotong.")
+            log_warn("Ukuran berkas cukup besar; bagian tengah dipersingkat.")
             isi = isi[:6000] + "\n...[bagian tengah dipotong]...\n" + isi[-6000:]
-        return f"Isi file {target}:\n{isi}" if isi else f"File {target} kosong."
+        return f"Isi berkas {target}:\n{isi}" if isi else f"Berkas {target} kosong."
     except Exception as e:
-        log_error(f"Gagal membaca file: {str(e)}")
-        return f"Gagal membaca file: {str(e)}"
+        log_error(f"Gagal membaca berkas: {str(e)}")
+        return f"Gagal membaca berkas: {str(e)}"
 
 def write_local_file(path_file: str, konten: str, cfg: dict, pal=None) -> str:
     target = os.path.expanduser(path_file)
@@ -529,36 +701,36 @@ def write_local_file(path_file: str, konten: str, cfg: dict, pal=None) -> str:
     shell_mode = cfg.get("shell_mode", "ask")
 
     if detailed:
-        log_info(f"Permintaan tulis file: {target} ({len(konten)} karakter)")
+        log_info(f"Permintaan penulisan berkas: {target} ({len(konten)} karakter)")
 
     if shell_mode == "block":
-        log_warn("Penulisan file diblokir oleh pengaturan Mode Shell.")
-        return "Penulisan file diblokir oleh pengaturan pengguna."
+        log_warn("Penulisan berkas dibatasi oleh pengaturan Mode Perintah.")
+        return "Penulisan berkas diblokir sesuai pengaturan pengguna."
 
     if shell_mode == "ask":
-        log_warn(f"Menunggu izin menulis ke: {target}")
-        izin = input(f"{pal['accent']}Izinkan menulis/mengubah file ini? (y/n): {WHITE}").strip().lower()
+        log_warn(f"Menunggu persetujuan penulisan berkas: {target}")
+        izin = input(f"{pal['accent']}Izinkan penyimpanan ke berkas ini? (y/n): {WHITE}").strip().lower()
         sys.stdout.write(RESET)
         if izin != "y":
-            log_warn("Penulisan file dibatalkan oleh pengguna.")
-            return "Penulisan file dibatalkan oleh pengguna."
+            log_warn("Penulisan berkas dibatalkan oleh pengguna.")
+            return "Penulisan berkas dibatalkan oleh pengguna."
     try:
         snap = ""
         if cfg.get("auto_backup", True) and os.path.exists(target):
             snap = create_snapshot(target, f"tulis_file ({target})", BACKUP_DIR)
             if snap and detailed:
-                log_info(f"Auto-Backup dibuat: {snap}")
+                log_info(f"Cadangan otomatis dibuat: {snap}")
         folder = os.path.dirname(target)
         if folder:
             os.makedirs(folder, exist_ok=True)
         with open(target, "w", encoding="utf-8") as f:
             f.write(konten)
-        log_ok(f"File tersimpan: {target}")
-        info_snap = f" [Auto-Backup: {snap}]" if snap else ""
-        return f"File berhasil disimpan ke {target}.{info_snap}"
+        log_ok(f"Berkas berhasil disimpan: {target}")
+        info_snap = f" [Cadangan: {snap}]" if snap else ""
+        return f"Berkas berhasil disimpan ke {target}.{info_snap}"
     except Exception as e:
-        log_error(f"Gagal menulis file: {str(e)}")
-        return f"Gagal menulis file: {str(e)}"
+        log_error(f"Gagal menulis berkas: {str(e)}")
+        return f"Gagal menulis berkas: {str(e)}"
 
 def run_shell_command(perintah: str, cfg: dict, pal=None) -> str:
     detailed = cfg.get("detailed_log", True)
@@ -573,28 +745,27 @@ def run_shell_command(perintah: str, cfg: dict, pal=None) -> str:
     for pola in pola_berbahaya:
         if re.search(pola, perintah.strip()):
             log_error("Perintah ditolak otomatis karena berisiko merusak direktori utama.")
-            append_cmd_log("BLOCKED", perintah, "pola berbahaya")
-            return "Perintah ditolak otomatis oleh sistem keamanan karena berisiko menghapus atau mengacaukan direktori utama secara massal."
+            append_cmd_log("DITOLAK", perintah, "pola berbahaya")
+            return "Perintah ditolak otomatis demi keselamatan sistem."
 
     if shell_mode == "block":
-        log_warn("Eksekusi shell diblokir oleh pengaturan.")
-        append_cmd_log("BLOCKED", perintah, "shell_mode=block")
-        return "Eksekusi perintah shell dinonaktifkan di pengaturan."
+        log_warn("Penjalanan perintah terminal dinonaktifkan pada pengaturan.")
+        append_cmd_log("DITOLAK", perintah, "mode=block")
+        return "Penjalanan perintah terminal sedang dinonaktifkan di pengaturan."
 
-    # Tampilan tanpa border agar perintah panjang tidak terpotong
     print()
-    print(f"{pal['accent']}EKSEKUSI PERINTAH{RESET}")
+    print(f"{pal['accent']}PROSES PERINTAH TERMINAL{RESET}")
     print(f"{WHITE}$ {perintah}{RESET}")
     if detailed:
-        log_info(f"Direktori: {os.getcwd()} | Timeout: {timeout_sec}s | Mode: {shell_mode}")
+        log_info(f"Direktori: {os.getcwd()} | Batas waktu: {timeout_sec}d | Mode: {shell_mode}")
 
     if shell_mode == "ask":
-        log_warn("Menunggu konfirmasi pengguna sebelum eksekusi...")
-        izin = input(f"{pal['accent']}Jalankan perintah ini? (y/n): {WHITE}").strip().lower()
+        log_warn("Menunggu konfirmasi pengguna sebelum memproses perintah...")
+        izin = input(f"{pal['accent']}Lanjutkan penjalanan perintah ini? (y/n): {WHITE}").strip().lower()
         sys.stdout.write(RESET)
         if izin != "y":
-            log_warn("Eksekusi dibatalkan oleh pengguna.")
-            append_cmd_log("CANCELLED", perintah)
+            log_warn("Perintah dibatalkan oleh pengguna.")
+            append_cmd_log("BATAL", perintah)
             return "Perintah dibatalkan oleh pengguna."
 
     cwd = os.getcwd()
@@ -602,11 +773,11 @@ def run_shell_command(perintah: str, cfg: dict, pal=None) -> str:
     if cfg.get("auto_backup", True) and cwd != home_dir and any(k in perintah for k in ("mv ", "rm ", "cp ", ">", "sed ", "chmod ")):
         snap = create_snapshot(cwd, f"shell ({perintah[:40]})", BACKUP_DIR)
         if snap and detailed:
-            log_info(f"Snapshot Auto-Backup dibuat: {snap}")
+            log_info(f"Titik cadangan otomatis dibuat: {snap}")
 
     start_t = time.time()
     if detailed:
-        log_info("Proses berjalan...")
+        log_info("Sedang memproses perintah...")
 
     try:
         res = subprocess.run(perintah, shell=True, text=True, capture_output=True, timeout=timeout_sec)
@@ -616,51 +787,51 @@ def run_shell_command(perintah: str, cfg: dict, pal=None) -> str:
 
         if stdout_txt:
             if detailed:
-                log_info("Output:")
+                log_info("Keluaran standar:")
             print(f"{GRAY}{stdout_txt}{RESET}")
         if stderr_txt:
             if res.returncode != 0:
-                log_error("Detail Error (stderr):")
+                log_error("Rincian kegagalan (stderr):")
                 print(f"{RED}{stderr_txt}{RESET}")
             else:
-                log_warn("Peringatan/Stderr:")
+                log_warn("Catatan sistem (stderr):")
                 print(f"{YELLOW}{stderr_txt}{RESET}")
 
         if res.returncode == 0:
-            log_ok(f"Selesai (exit code: 0 | waktu: {elapsed:.2f}s)")
-            append_cmd_log("OK", perintah, f"exit=0 time={elapsed:.2f}s")
+            log_ok(f"Selesai (kode keluar: 0 | durasi: {elapsed:.2f} detik)")
+            append_cmd_log("SELESAI", perintah, f"kode=0 durasi={elapsed:.2f}d")
         else:
-            log_error(f"Gagal (exit code: {res.returncode} | waktu: {elapsed:.2f}s)")
-            append_cmd_log("ERROR", perintah, f"exit={res.returncode} time={elapsed:.2f}s")
+            log_error(f"Gagal (kode keluar: {res.returncode} | durasi: {elapsed:.2f} detik)")
+            append_cmd_log("GALAT", perintah, f"kode={res.returncode} durasi={elapsed:.2f}d")
         print()
 
         out = (stdout_txt + ("\n" + stderr_txt if stderr_txt else "")).strip()
         if len(out) > 8000:
             out = out[:4000] + "\n...[dipotong]...\n" + out[-4000:]
-        return f"Exit code: {res.returncode}\nOutput:\n{out}" if out else f"Selesai (exit code: {res.returncode})."
+        return f"Kode keluar: {res.returncode}\nKeluaran:\n{out}" if out else f"Selesai (kode keluar: {res.returncode})."
     except subprocess.TimeoutExpired:
-        log_error(f"Perintah dihentikan: melebihi batas waktu {timeout_sec} detik.")
-        append_cmd_log("TIMEOUT", perintah, f">{timeout_sec}s")
-        return f"Perintah dihentikan karena melebihi batas waktu tunggu {timeout_sec} detik."
+        log_error(f"Proses dihentikan karena melampaui batas waktu {timeout_sec} detik.")
+        append_cmd_log("TIMEOUT", perintah, f">{timeout_sec}d")
+        return f"Proses dihentikan karena melampaui batas waktu {timeout_sec} detik."
     except Exception as e:
-        log_error(f"Kendala eksekusi: {str(e)}")
-        append_cmd_log("EXCEPTION", perintah, str(e))
-        return f"Kendala saat menjalankan perintah: {str(e)}"
+        log_error(f"Kendala sistem: {str(e)}")
+        append_cmd_log("GALAT", perintah, str(e))
+        return f"Kendala saat memproses perintah: {str(e)}"
 
 TOOLS = [{
     "functionDeclarations": [
         {
             "name": "update_sistem",
-            "description": "Menjalankan proses pembaruan aplikasi dari GitHub. Gunakan HANYA jika pengguna meminta update secara eksplisit.",
+            "description": "Memeriksa dan memasang pembaruan aplikasi dari GitHub. Panggil hanya jika pengguna meminta pembaruan secara tegas.",
             "parameters": {"type": "OBJECT", "properties": {}}
         },
         {
             "name": "kontrol_hardware",
-            "description": "Mengontrol fitur hardware & sensor perangkat. Gunakan HANYA jika pengguna meminta aksi hardware secara eksplisit.",
+            "description": "Mengendalikan fitur perangkat keras dan sensor. Panggil hanya jika pengguna meminta secara tegas.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "aksi": {"type": "STRING", "description": "Nama aksi hardware"},
+                    "aksi": {"type": "STRING", "description": "Nama aksi perangkat keras"},
                     "parameter": {"type": "STRING", "description": "Parameter utama opsional"},
                     "parameter2": {"type": "STRING", "description": "Parameter kedua opsional"}
                 },
@@ -669,11 +840,11 @@ TOOLS = [{
         },
         {
             "name": "kelola_software",
-            "description": "Mengelola info sistem, aplikasi, file, Auto-Backup (pulihkan_backup), arsip ZIP, jaringan, dan utilitas.",
+            "description": "Mengelola informasi sistem, aplikasi, berkas, pemulihan cadangan, arsip ZIP, jaringan, dan utilitas.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "aksi": {"type": "STRING", "description": "Nama aksi software"},
+                    "aksi": {"type": "STRING", "description": "Nama aksi perangkat lunak"},
                     "target": {"type": "STRING", "description": "Target utama opsional"},
                     "tujuan": {"type": "STRING", "description": "Target tujuan opsional"}
                 },
@@ -686,7 +857,7 @@ TOOLS = [{
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "url": {"type": "STRING", "description": "URL media"},
+                    "url": {"type": "STRING", "description": "Alamat URL media"},
                     "tipe": {"type": "STRING", "description": "'video' atau 'audio'"}
                 },
                 "required": ["url"]
@@ -694,52 +865,52 @@ TOOLS = [{
         },
         {
             "name": "cari_gambar_pinterest",
-            "description": "Mencari dan mengunduh gambar dari Pinterest.",
+            "description": "Mencari dan mengunduh referensi gambar.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "kata_kunci": {"type": "STRING", "description": "Kata kunci gambar"}
+                    "kata_kunci": {"type": "STRING", "description": "Kata kunci pencarian"}
                 },
                 "required": ["kata_kunci"]
             }
         },
         {
             "name": "jalankan_perintah_shell",
-            "description": "Menjalankan perintah terminal/shell. JANGAN panggil kecuali pengguna benar-benar menyuruh menjalankan perintah secara eksplisit.",
+            "description": "Menjalankan perintah terminal. Dilarang dipanggil kecuali pengguna memberikan instruksi tegas.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "perintah": {"type": "STRING", "description": "Perintah shell non-interaktif"}
+                    "perintah": {"type": "STRING", "description": "Perintah terminal non-interaktif"}
                 },
                 "required": ["perintah"]
             }
         },
         {
             "name": "baca_file",
-            "description": "Membaca isi file lokal.",
+            "description": "Membaca isi berkas lokal.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "path_file": {"type": "STRING", "description": "Path file"}
+                    "path_file": {"type": "STRING", "description": "Lokasi berkas"}
                 },
                 "required": ["path_file"]
             }
         },
         {
             "name": "tulis_file",
-            "description": "Menulis atau memperbarui file lokal (otomatis backup jika aktif).",
+            "description": "Menulis atau memperbarui berkas lokal.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "path_file": {"type": "STRING", "description": "Path tujuan file"},
-                    "konten": {"type": "STRING", "description": "Isi file"}
+                    "path_file": {"type": "STRING", "description": "Lokasi berkas tujuan"},
+                    "konten": {"type": "STRING", "description": "Isi berkas"}
                 },
                 "required": ["path_file", "konten"]
             }
         },
         {
             "name": "simpan_memori_inti",
-            "description": "Menyimpan fakta penting tentang pengguna ke memori inti.",
+            "description": "Menyimpan fakta penting mengenai pengguna ke memori inti.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -751,7 +922,7 @@ TOOLS = [{
     ]
 }]
 
-def send_ai_request(contents: list, cfg: dict, mem: dict, pal: dict):
+def send_ai_request(contents: list, cfg: dict, mem: dict):
     primary_model = cfg.get("ai_model", AVAILABLE_MODELS[0])
     fallback_models = [m for m in AVAILABLE_MODELS if m != primary_model]
     attempts = [(primary_model, 1), (primary_model, 2)]
@@ -768,36 +939,37 @@ def send_ai_request(contents: list, cfg: dict, mem: dict, pal: dict):
     for idx, (model_name, delay) in enumerate(attempts):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={cfg['api_key']}"
         if cfg.get("detailed_log", True):
-            log_info(f"Menghubungi AI ({model_name})...")
+            log_info(f"Menghubungi layanan AI ({model_name})...")
         try:
             res = requests.post(url, json=payload, timeout=90)
             if res.status_code == 200:
                 return res.json()
             if res.status_code in (400, 401, 403):
-                raise RuntimeError("Kunci API AI tidak valid atau ditolak. Periksa di menu 'setting'.")
+                raise RuntimeError("Kunci API tidak valid atau ditolak. Silakan periksa kembali pada menu 'setting'.")
             if res.status_code in (429, 500, 502, 503, 504):
                 if idx < len(attempts) - 1:
-                    log_warn(f"Server AI padat (HTTP {res.status_code}), mencoba jalur cadangan...")
+                    log_warn(f"Layanan AI sedang padat (HTTP {res.status_code}), mencoba jalur cadangan...")
                     time.sleep(delay)
                     continue
-                raise RuntimeError("Server AI sedang padat sementara. Coba lagi beberapa saat.")
-            raise RuntimeError(f"Gangguan layanan AI (Kode {res.status_code}).")
+                raise RuntimeError("Layanan AI sedang mengalami antrean tinggi. Silakan coba kembali beberapa saat lagi.")
+            raise RuntimeError(f"Gangguan layanan AI (kode {res.status_code}).")
         except requests.exceptions.ConnectionError:
             if idx < len(attempts) - 1:
-                log_warn("Koneksi terputus, mencoba ulang...")
+                log_warn("Koneksi terputus, mencoba kembali...")
                 time.sleep(delay)
                 continue
             raise RuntimeError("Koneksi internet terputus atau tidak stabil.")
         except requests.exceptions.Timeout:
             if idx < len(attempts) - 1:
-                log_warn("Koneksi timeout, mencoba ulang...")
+                log_warn("Waktu tunggu koneksi habis, mencoba kembali...")
                 time.sleep(delay)
                 continue
-            raise RuntimeError("Waktu koneksi ke server AI habis (timeout).")
+            raise RuntimeError("Waktu koneksi ke server AI melampaui batas.")
 
 def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
     user_name = cfg["user_name"]
-    mem = load_memory(user_name)
+    user_role = cfg.get("user_role", "Umum")
+    mem = load_memory(user_name, user_role)
 
     mem["chat"].append({"role": "user", "parts": [{"text": prompt_text}]})
     save_memory(mem)
@@ -806,11 +978,11 @@ def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
 
     while True:
         context_slice = prepare_api_context(mem["chat"])
-        data = send_ai_request(context_slice, cfg, mem, pal)
+        data = send_ai_request(context_slice, cfg, mem)
 
         candidates = data.get("candidates", [])
         if not candidates:
-            return "Tidak menerima respons valid dari server AI."
+            return "Tidak menerima respons yang valid dari layanan AI."
 
         candidate = candidates[0]["content"]
         mem["chat"].append(candidate)
@@ -835,7 +1007,7 @@ def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
 
                 if fn_name == "update_sistem":
                     perform_update(pal)
-                    out = "Proses pembaruan sistem telah dijalankan."
+                    out = "Proses pembaruan sistem telah selesai dijalankan."
                 elif fn_name == "kontrol_hardware":
                     out = execute_hardware_action(
                         args.get("aksi", ""),
@@ -853,9 +1025,9 @@ def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
                         backup_dir=BACKUP_DIR
                     )
                 elif fn_name == "download_media":
-                    out = download_media(args.get("url", ""), args.get("tipe", "video"), pal=pal)
+                    out = download_media(args.get("url", ""), args.get("tipe", "video"))
                 elif fn_name == "cari_gambar_pinterest":
-                    out = cari_gambar_pinterest(args.get("kata_kunci", ""), pal=pal)
+                    out = cari_gambar_pinterest(args.get("kata_kunci", ""))
                 elif fn_name == "jalankan_perintah_shell":
                     out = run_shell_command(args.get("perintah", ""), cfg, pal=pal)
                 elif fn_name == "baca_file":
@@ -870,8 +1042,8 @@ def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
                     elif fakta and fakta not in mem["core"]:
                         mem["core"].append(fakta)
                         save_memory(mem)
-                        log_info(f"Memori baru disimpan: {fakta}")
-                        out = f"Informasi '{fakta}' berhasil disimpan ke memori inti."
+                        log_info(f"Memori inti diperbarui: {fakta}")
+                        out = f"Informasi '{fakta}' telah disimpan ke memori inti."
                     else:
                         out = "Informasi sudah tersimpan atau kosong."
                 else:
@@ -885,8 +1057,8 @@ def process_chat_turn(prompt_text: str, cfg: dict, pal: dict) -> str:
                 })
 
             if loop_detected:
-                log_warn("Pengulangan perintah otomatis (loop) terdeteksi dan dihentikan.")
-                return "Eksekusi berulang dibatalkan otomatis karena terdeteksi pola loop."
+                log_warn("Pengulangan perintah otomatis terdeteksi dan dihentikan.")
+                return "Proses dihentikan otomatis untuk mencegah pengulangan berlebih."
 
             mem["chat"].append({"role": "user", "parts": func_responses})
             save_memory(mem)
@@ -898,18 +1070,20 @@ def main():
     cfg = load_config()
     if not cfg or not cfg.get("api_key"):
         cfg = run_first_time_setup()
+    else:
+        if not verify_login_pin(cfg):
+            log_error("Akses ditolak. Program dihentikan.")
+            return
 
     env_os, _ = detect_environment()
 
     def refresh_home():
-        mem = load_memory(cfg["user_name"])
         pal = get_palette(cfg.get("theme", "Cyan"))
         snaps = list_snapshots(BACKUP_DIR)
         skills = list_skills(SKILLS_DIR)
         print_main_banner(
             version=LOCAL_VERSION,
             os_label=env_os,
-            core_count=len(mem["core"]),
             skill_count=len(skills),
             backup_count=len(snaps),
             theme_name=cfg.get("theme", "Cyan")
@@ -948,21 +1122,51 @@ def main():
                 pal = refresh_home()
                 continue
 
+            if cmd == "catatan":
+                open_notes_menu(cfg)
+                pal = refresh_home()
+                continue
+
+            if cmd == "todo":
+                open_todo_menu(cfg)
+                pal = refresh_home()
+                continue
+
+            if cmd == "export":
+                export_chat_history(user_name)
+                continue
+
+            if cmd == "env":
+                print()
+                print(f"{pal['bold']}INFORMASI LINGKUNGAN KERJA{RESET}")
+                print(f"  {WHITE}Direktori Aplikasi : {BASE_DIR}{RESET}")
+                print(f"  {WHITE}Direktori Data     : {DATA_DIR}{RESET}")
+                print(f"  {WHITE}Direktori Unduhan  : {DOWNLOAD_DIR}{RESET}")
+                print(f"  {WHITE}Direktori Saat Ini : {os.getcwd()}{RESET}")
+                print(f"  {WHITE}Shell Aktif        : {os.environ.get('SHELL', 'Tidak diketahui')}{RESET}\n")
+                continue
+
+            if cmd == "log clear":
+                if os.path.exists(CMD_LOG_FILE):
+                    os.remove(CMD_LOG_FILE)
+                log_ok("Seluruh catatan log telah dibersihkan.")
+                continue
+
             if cmd == "log":
                 print()
                 if not os.path.exists(CMD_LOG_FILE):
-                    log_info("Belum ada riwayat log perintah.")
+                    log_info("Belum ada catatan log perintah.")
                 else:
                     with open(CMD_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
                         lines = f.readlines()[-30:]
-                    print(f"{pal['bold']}RIWAYAT LOG PERINTAH (30 TERAKHIR){RESET}")
+                    print(f"{pal['bold']}RIWAYAT CATATAN LOG (30 TERAKHIR){RESET}")
                     for ln in lines:
                         ln = ln.rstrip("\n")
-                        if "[ERROR]" in ln or "[TIMEOUT]" in ln or "[EXCEPTION]" in ln or "[BLOCKED]" in ln:
+                        if "[GALAT]" in ln or "[TIMEOUT]" in ln or "[DITOLAK]" in ln:
                             print(f"{RED}{ln}{RESET}")
-                        elif "[WARN]" in ln or "[CANCELLED]" in ln:
+                        elif "[PERINGATAN]" in ln or "[BATAL]" in ln:
                             print(f"{YELLOW}{ln}{RESET}")
-                        elif "[OK]" in ln:
+                        elif "[SELESAI]" in ln:
                             print(f"{GREEN}{ln}{RESET}")
                         else:
                             print(f"{GRAY}{ln}{RESET}")
@@ -973,9 +1177,9 @@ def main():
                 snaps = list_snapshots(BACKUP_DIR)
                 print()
                 if not snaps:
-                    log_info("Belum ada snapshot Auto-Backup.")
+                    log_info("Belum ada titik cadangan otomatis.")
                 else:
-                    print(f"{pal['bold']}DAFTAR AUTO-BACKUP ({len(snaps)}){RESET}")
+                    print(f"{pal['bold']}DAFTAR CADANGAN OTOMATIS ({len(snaps)}){RESET}")
                     for i, s in enumerate(snaps, 1):
                         print(f"  {pal['accent']}[{i}]{RESET} {WHITE}{s['timestamp']}{RESET} | {GRAY}{s['action']}{RESET}")
                 print()
@@ -1002,12 +1206,12 @@ def main():
                 continue
 
             if cmd == "memori":
-                mem = load_memory(user_name)
+                mem = load_memory(user_name, cfg.get("user_role", "Umum"))
                 print()
                 print(f"{pal['bold']}MEMORI INTI PENGGUNA{RESET}")
                 for i, item in enumerate(mem["core"], 1):
                     print(f"  {pal['accent']}[{i}]{RESET} {WHITE}{item}{RESET}")
-                print(f"  {GRAY}Riwayat Obrolan: {len(mem['chat'])} pesan{RESET}\n")
+                print(f"  {GRAY}Total Pesan Tersimpan: {len(mem['chat'])}{RESET}\n")
                 continue
 
             if cmd == "update":
@@ -1015,31 +1219,31 @@ def main():
                 continue
 
             if cmd == "reset":
-                mem = load_memory(user_name)
-                log_warn(f"Akan menghapus {len(mem['chat'])} pesan riwayat obrolan. Memori inti & pengaturan tetap aman.")
-                konf = input(f"{pal['accent']}Ketik 'RESET' untuk konfirmasi atau Enter untuk batal > {WHITE}").strip()
+                mem = load_memory(user_name, cfg.get("user_role", "Umum"))
+                log_warn(f"Tindakan ini akan menghapus {len(mem['chat'])} pesan riwayat obrolan. Memori inti dan pengaturan tetap tersimpan.")
+                konf = input(f"{pal['accent']}Ketik 'RESET' untuk konfirmasi atau tekan Enter untuk batal > {WHITE}").strip()
                 sys.stdout.write(RESET)
                 if konf == "RESET":
                     mem["chat"] = []
                     save_memory(mem)
                     log_ok("Riwayat obrolan berhasil dikosongkan.")
                 else:
-                    log_info("Proses reset dibatalkan.")
+                    log_info("Penghapusan riwayat dibatalkan.")
                 print()
                 continue
 
             jawaban = process_chat_turn(trimmed, cfg, pal)
             wrapped = wrap_text_for_term(jawaban, indent="")
-            print(f"\n{pal['bold']}Jawaban:{RESET}\n{WHITE}{wrapped}{RESET}\n")
+            print(f"\n{pal['bold']}Tanggapan:{RESET}\n{WHITE}{wrapped}{RESET}\n")
 
         except KeyboardInterrupt:
-            log_warn("Sesi dihentikan dengan aman.")
+            log_warn("Sesi dihentikan oleh pengguna.")
             break
         except RuntimeError as err_msg:
             log_error(str(err_msg))
             print()
         except Exception as e:
-            log_error(f"Gangguan teknis: {str(e)}")
+            log_error(f"Terjadi gangguan sistem: {str(e)}")
             print()
 
 if __name__ == "__main__":

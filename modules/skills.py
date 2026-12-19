@@ -24,24 +24,20 @@ def save_skills_meta(skills_dir: str, meta: dict):
 
 def _github_to_raw_candidates(url: str) -> list:
     url = url.strip().rstrip("/")
-    # Jika sudah raw URL langsung
     if "raw.githubusercontent.com" in url:
         return [url]
 
-    # Jika URL mengarah ke file blob di GitHub
     m_blob = re.match(r"https?://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)", url)
     if m_blob:
         user, repo, branch, path = m_blob.groups()
         return [f"https://raw.githubusercontent.com/{user}/{repo}/{branch}/{path}"]
 
-    # Jika URL mengarah ke folder tree di GitHub
     m_tree = re.match(r"https?://github\.com/([^/]+)/([^/]+)/tree/([^/]+)/(.+)", url)
     if m_tree:
         user, repo, branch, path = m_tree.groups()
         base = f"https://raw.githubusercontent.com/{user}/{repo}/{branch}/{path.rstrip('/')}"
         return [f"{base}/SKILL.md", f"{base}/skill.md", f"{base}/README.md", f"{base}/prompt.txt"]
 
-    # Jika URL repo utama
     m_repo = re.match(r"https?://github\.com/([^/]+)/([^/]+)", url)
     if m_repo:
         user, repo = m_repo.groups()
@@ -63,7 +59,7 @@ def _github_to_raw_candidates(url: str) -> list:
 def install_skill_from_url(skills_dir: str, url: str, custom_name: str = "") -> tuple:
     os.makedirs(skills_dir, exist_ok=True)
     candidates = _github_to_raw_candidates(url)
-    headers = {"User-Agent": "NEXUS-Skill-Loader/1.1"}
+    headers = {"User-Agent": "NEXUS-Skill-Loader/1.2"}
 
     for cand in candidates:
         try:
@@ -95,7 +91,7 @@ def install_skill_from_url(skills_dir: str, url: str, custom_name: str = "") -> 
         except Exception:
             continue
 
-    return False, "Gagal mengunduh skill. Pastikan URL repo GitHub publik dan berisi SKILL.md / README.md / file teks."
+    return False, "Gagal mengunduh skill. Pastikan URL repositori GitHub bersifat publik dan tersedia berkas SKILL.md, README.md, atau teks."
 
 def list_skills(skills_dir: str) -> list:
     meta = load_skills_meta(skills_dir)
