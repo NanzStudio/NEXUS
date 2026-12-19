@@ -28,7 +28,7 @@ def get_term_width() -> int:
 
 def get_box_width() -> int:
     cols = get_term_width()
-    return max(32, min(50, cols - 2))
+    return max(32, min(48, cols - 2))
 
 def get_palette(theme_name="Cyan"):
     t = THEMES.get(theme_name, THEMES["Cyan"])
@@ -185,7 +185,7 @@ def select_theme_menu(current_theme="Cyan") -> str:
         clear_screen()
         pal = get_palette(names[idx])
         print(box_top(pal, "PILIH WARNA AKSEN"))
-        print(box_row(pal, " Gunakan Panah Atas/Bawah lalu Enter", WHITE))
+        print(box_row(pal, " Panah Atas/Bawah + Enter", WHITE))
         print(box_bottom(pal))
         print()
 
@@ -196,7 +196,7 @@ def select_theme_menu(current_theme="Cyan") -> str:
             else:
                 print(f"  {SOFT_WHITE}  [ ] {name}{RESET}")
 
-        print(f"\n{WHITE}Pratinjau: {pal['bold']}> Sistem siap membantu Anda.{RESET}")
+        print(f"\n{WHITE}Pratinjau: {pal['bold']}> Siap menganalisis dan membantu.{RESET}")
         key = _read_key()
         if key == "UP":
             idx = (idx - 1) % len(names)
@@ -205,23 +205,22 @@ def select_theme_menu(current_theme="Cyan") -> str:
         elif key == "ENTER":
             return names[idx]
 
-def show_welcome_animation(user_name: str, user_role: str, theme_name: str):
+def show_welcome_animation(user_name: str, theme_name: str):
     pal = get_palette(theme_name)
     clear_screen()
-    log_info("Memverifikasi konfigurasi pengguna...")
+    log_info("Memuat konfigurasi...")
     time.sleep(0.25)
-    log_info("Mengaktifkan layanan pencadangan otomatis...")
+    log_info("Mengaktifkan backup otomatis...")
     time.sleep(0.25)
-    log_info("Memuat modul perangkat keras, perangkat lunak, dan keahlian AI...")
+    log_info("Memuat modul sistem & skill AI...")
     time.sleep(0.25)
-    log_ok("Seluruh komponen berhasil dimuat.")
+    log_ok("Sistem siap.")
     time.sleep(0.35)
 
     clear_screen()
     render_nexus_logo(pal)
-    print(f"\n  {pal['accent']}Selamat datang, {WHITE}{user_name}{pal['accent']} ({user_role}).{RESET}")
-    print(f"  {GRAY}Lingkungan kerja siap digunakan.{RESET}\n")
-    time.sleep(1.0)
+    print(f"\n  {pal['accent']}Halo, {WHITE}{user_name}{pal['accent']}.{RESET}\n")
+    time.sleep(0.9)
 
 def print_main_banner(version: str, os_label: str, skill_count: int, backup_count: int, theme_name: str):
     clear_screen()
@@ -232,4 +231,4 @@ def print_main_banner(version: str, os_label: str, skill_count: int, backup_coun
     print(box_split_row(pal, f" NEXUS v{version}", " Github : NanzStudio", WHITE, pal["accent"]))
     print(box_split_row(pal, f" {os_label}", f" {skill_count} Skill | {backup_count} Bkp", WHITE, pal["accent"]))
     print(box_bottom(pal))
-    print(f"{GRAY} menu | skills | catatan | todo | status | setting | log{RESET}\n")
+    print(f"{GRAY} menu | skills | status | setting | log | undo | clear{RESET}\n")

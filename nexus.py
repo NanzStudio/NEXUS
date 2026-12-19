@@ -46,7 +46,15 @@ from modules.skills import (
     get_active_skills_prompt,
 )
 
-LOCAL_VERSION = "1.2.2"
+LOCAL_VERSION = "1.2.3"
+
+def _parse_ver(ver_str: str) -> tuple:
+    parts = []
+    for p in re.findall(r"\d+", str(ver_str or "")):
+        parts.append(int(p))
+    return tuple(parts) if parts else (0,)
+
+
 GITHUB_REPO = "NanzStudio/NEXUS"
 REMOTE_VERSION_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
 
@@ -337,13 +345,13 @@ def open_settings_menu(cfg: dict) -> dict:
 
 def check_github_update(pal: dict):
     try:
-        res = requests.get(REMOTE_VERSION_URL, timeout=3)
+        res = requests.get(REMOTE_VERSION_URL, timeout=4)
         if res.status_code == 200:
             data = res.json()
             remote_ver = str(data.get("version", "")).strip()
             notes = str(data.get("release_notes", "")).strip()
-            if remote_ver and remote_ver != LOCAL_VERSION:
-                log_warn(f"Update tersedia: v{remote_ver} (saat ini v{LOCAL_VERSION})")
+            if remote_ver and _parse_ver(remote_ver) > _parse_ver(LOCAL_VERSION):
+                log_warn(f"Update tersedia: v{remote_ver} (versi lokal v{LOCAL_VERSION})")
                 if notes:
                     print(f"{GRAY}Catatan: {notes}{RESET}")
                 jawab = input(f"{pal['accent']}Pasang update sekarang? (y/n) > {WHITE}").strip().lower()
@@ -353,9 +361,27 @@ def check_github_update(pal: dict):
     except Exception:
         pass
 
+
 def perform_update(pal: dict):
-    log_info(f"Memeriksa update dari {GITHUB_REPO}...")
+    log_info(f"Memeriksa update dari {GITHUB_REPO} (lokal v{LOCAL_VERSION})...")
     try:
+        ver_res = requests.get(REMOTE_VERSION_URL, timeout=10)
+        if ver_res.status_code == 200:
+            vdata = ver_res.json()
+            remote_ver = str(vdata.get("version", "")).strip()
+            if remote_ver and _parse_ver(LOCAL_VERSION) > _parse_ver(remote_ver):
+                log_info(f"Versi lokal (v{LOCAL_VERSION}) lebih baru dari GitHub (v{remote_ver}).")
+                jawab = input(f"{pal['accent']}Tetap timpa dengan versi GitHub v{remote_ver}? (y/n) > {WHITE}").strip().lower()
+                sys.stdout.write(RESET)
+                if jawab != "y":
+                    log_info("Update dibatalkan. Versi lokal tetap dipertahankan.")
+                    return
+            elif remote_ver and _parse_ver(LOCAL_VERSION) == _parse_ver(remote_ver):
+                log_info(f"Sudah menggunakan versi terbaru (v{LOCAL_VERSION}).")
+                jawab = input(f"{pal['accent']}Sinkronkan ulang file dari GitHub? (y/n) > {WHITE}").strip().lower()
+                sys.stdout.write(RESET)
+                if jawab != "y":
+                    return
         if os.path.exists(os.path.join(BASE_DIR, ".git")):
             log_info("Menjalankan: git pull --rebase")
             res = subprocess.run(["git", "-C", BASE_DIR, "pull", "--rebase"], text=True, capture_output=True, timeout=30)

@@ -87,11 +87,11 @@ def install_skill_from_url(skills_dir: str, url: str, custom_name: str = "") -> 
                     "size": len(content),
                 }
                 save_skills_meta(skills_dir, meta)
-                return True, f"Skill '{safe_name}' berhasil dipasang dari {cand} ({len(content)} karakter)."
+                return True, f"Skill '{safe_name}' terpasang dari {cand}."
         except Exception:
             continue
 
-    return False, "Gagal mengunduh skill. Pastikan URL repositori GitHub bersifat publik dan tersedia berkas SKILL.md, README.md, atau teks."
+    return False, "Gagal mengunduh skill. Pastikan URL GitHub publik dan berisi SKILL.md, README.md, atau file teks."
 
 def list_skills(skills_dir: str) -> list:
     meta = load_skills_meta(skills_dir)
@@ -104,7 +104,7 @@ def toggle_skill(skills_dir: str, name: str) -> tuple:
     meta[name]["enabled"] = not meta[name].get("enabled", True)
     save_skills_meta(skills_dir, meta)
     status = "AKTIF" if meta[name]["enabled"] else "NONAKTIF"
-    return True, f"Skill '{name}' sekarang {status}."
+    return True, f"Skill '{name}' {status}."
 
 def remove_skill(skills_dir: str, name: str) -> tuple:
     meta = load_skills_meta(skills_dir)
@@ -115,7 +115,7 @@ def remove_skill(skills_dir: str, name: str) -> tuple:
     fp = os.path.join(skills_dir, f"{name}.md")
     if os.path.exists(fp):
         os.remove(fp)
-    return True, f"Skill '{name}' berhasil dihapus."
+    return True, f"Skill '{name}' dihapus."
 
 def get_active_skills_prompt(skills_dir: str) -> str:
     meta = load_skills_meta(skills_dir)
@@ -134,4 +134,4 @@ def get_active_skills_prompt(skills_dir: str) -> str:
                 pass
     if not blocks:
         return ""
-    return "\n\nINSTRUKSI SKILL TAMBAHAN (TERPASANG DARI REPO):\n" + "\n\n".join(blocks)
+    return "\n\nINSTRUKSI SKILL TAMBAHAN:\n" + "\n\n".join(blocks)

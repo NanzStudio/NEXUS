@@ -1,4 +1,4 @@
 {
-  "version": "1.2.1",
-  "release_notes": "NEXUS v1.2.1: Penyesuaian label status formal, penjalanan perintah tanpa border, log berwarna, AI Skills GitHub, alur masuk lengkap, dan pengaturan menyeluruh."
+  "version": "1.2.3",
+  "release_notes": "NEXUS v1.2.3: Perbandingan versi semantik (mengenali versi lokal terbaru), penanganan galat lebih aman, dan perbaikan alur update."
 }
