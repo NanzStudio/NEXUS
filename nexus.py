@@ -1060,7 +1060,7 @@ def main():
 
             jawaban = process_chat_turn(trimmed, cfg, pal)
             wrapped = wrap_text_for_term(jawaban, indent="")
-            print(f"\n{pal['bold']}Jawaban:{RESET}\n{WHITE}{wrapped}{RESET}\n")
+            print(f"\n{WHITE}{wrapped}{RESET}\n")
 
         except KeyboardInterrupt:
             log_warn("Sesi dihentikan.")

@@ -229,6 +229,6 @@ def print_main_banner(version: str, os_label: str, skill_count: int, backup_coun
     render_nexus_logo(pal)
     print(box_top(pal))
     print(box_split_row(pal, f" NEXUS v{version}", " Github : NanzStudio", WHITE, pal["accent"]))
-    print(box_split_row(pal, f" {os_label}", f" {skill_count} Skill | {backup_count} Bkp", WHITE, pal["accent"]))
+    print(box_split_row(pal, f" {os_label}", f" {skill_count} Skill | {backup_count} Backup", WHITE, pal["accent"]))
     print(box_bottom(pal))
     print(f"{GRAY} menu | skills | status | setting | log | undo | clear{RESET}\n")
